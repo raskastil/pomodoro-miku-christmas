@@ -1,0 +1,190 @@
+# Copyright (c) 2026 Artem Vekshin (raskastil)
+# SPDX-License-Identifier: MIT
+
+name: Build release packages
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version without v (for example 1.0.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  RELEASE_VERSION: ${{ inputs.version }}
+
+jobs:
+  package:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows x86_64
+            runner: windows-2022
+            python_arch: x64
+            artifact: windows-x86_64
+            paths: dist/*.exe
+          - name: macOS Apple Silicon
+            runner: macos-15
+            python_arch: arm64
+            artifact: macos-arm64
+            paths: dist/*.dmg
+          - name: macOS Intel
+            runner: macos-15-intel
+            python_arch: x64
+            artifact: macos-x86_64
+            paths: dist/*.dmg
+          - name: Linux x86_64
+            runner: ubuntu-22.04
+            python_arch: x64
+            artifact: linux-x86_64
+            paths: |
+              dist/*.deb
+              dist/*.rpm
+    steps:
+      - name: Validate release version
+        shell: bash
+        run: |
+          if [[ ! "$RELEASE_VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo 'Use a numeric MAJOR.MINOR.PATCH version, such as 1.0.0.' >&2
+            exit 1
+          fi
+
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.13.17"
+          architecture: ${{ matrix.python_arch }}
+          cache: pip
+
+      - name: Install Linux packaging and display dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            rpm dpkg-dev xvfb xauth libegl1 libgl1 libxkbcommon-x11-0 \
+            libxcb-cursor0 libxcb-xinerama0 libxcb-icccm4 libxcb-image0 \
+            libxcb-keysyms1 libxcb-render-util0 libxcb-xkb1
+
+      - name: Install Python dependencies
+        run: >-
+          python -m pip install --only-binary=:all: -r requirements.txt
+          PyQt6-Qt6==6.12.1 PyQt6-sip==13.13.1 PyInstaller==6.22.3
+
+      - name: Run unit tests
+        run: python -m unittest discover -s tests -v
+
+      - name: Smoke-test the Qt window
+        shell: bash
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          python - <<'PY'
+          from PyQt6.QtCore import QTimer
+          from PyQt6.QtWidgets import QApplication
+
+          from pomodoro.ui.window import PomodoroWindow
+
+          app = QApplication([])
+          window = PomodoroWindow()
+          window.show()
+          app.processEvents()
+          assert window.isVisible()
+          for mode in ("Timer", "Stopwatch", "Pomodoro"):
+              window.select_mode(mode)
+              assert window.mode == mode
+          QTimer.singleShot(100, app.quit)
+          raise SystemExit(app.exec())
+          PY
+
+      - name: Build native packages
+        shell: bash
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python scripts/build.py --version "$RELEASE_VERSION"
+
+      - name: Verify the Windows executable starts
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          $executable = (Resolve-Path "dist/Pomodoro-${env:RELEASE_VERSION}-windows-x86_64.exe").Path
+          $app = Start-Process -FilePath $executable -ArgumentList '--tray' -PassThru
+          try {
+              if ($app.WaitForExit(10000)) {
+                  throw "The packaged app exited early with code $($app.ExitCode)."
+              }
+          } finally {
+              if (!$app.HasExited) { taskkill.exe /PID $app.Id /T /F }
+          }
+
+      - name: Verify the macOS disk image and app bundle
+        if: runner.os == 'macOS'
+        env:
+          RELEASE_ARCH: ${{ matrix.artifact == 'macos-arm64' && 'arm64' || 'x86_64' }}
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          image="dist/Pomodoro-$RELEASE_VERSION-macos-$RELEASE_ARCH.dmg"
+          hdiutil verify "$image"
+          mount_dir="$(mktemp -d "$RUNNER_TEMP/pomodoro-dmg.XXXXXX")"
+          hdiutil attach "$image" -readonly -nobrowse -mountpoint "$mount_dir"
+          trap 'hdiutil detach "$mount_dir"' EXIT
+          for bundle in "$mount_dir"/*.app; do break; done
+          test -d "$bundle"
+          executable_name="$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$bundle/Contents/Info.plist")"
+          export POMODORO_BUNDLE_EXEC="$bundle/Contents/MacOS/$executable_name"
+          test -x "$POMODORO_BUNDLE_EXEC"
+          test "$(lipo -archs "$POMODORO_BUNDLE_EXEC")" = "$RELEASE_ARCH"
+          codesign --verify --deep --strict "$bundle"
+          python - <<'PY'
+          import os
+          import subprocess
+
+          try:
+              result = subprocess.run([os.environ["POMODORO_BUNDLE_EXEC"], "--tray"], timeout=10)
+          except subprocess.TimeoutExpired:
+              pass
+          else:
+              raise SystemExit(f"The packaged app exited early with code {result.returncode}.")
+          PY
+
+      - name: Verify the Linux packages and start the Debian app
+        if: runner.os == 'Linux'
+        run: |
+          deb="dist/pomodoro-miku-christmas_${RELEASE_VERSION}_amd64.deb"
+          rpm="dist/pomodoro-miku-christmas-${RELEASE_VERSION}-1.x86_64.rpm"
+          test "$(dpkg-deb -f "$deb" Architecture)" = amd64
+          test "$(rpm -qp --qf '%{ARCH}' "$rpm")" = x86_64
+          rpm -qpl "$rpm" > "$RUNNER_TEMP/pomodoro-rpm-manifest.txt"
+          grep -q '\.desktop$' "$RUNNER_TEMP/pomodoro-rpm-manifest.txt"
+          unpacked="$(mktemp -d "$RUNNER_TEMP/pomodoro-deb.XXXXXX")"
+          dpkg-deb -x "$deb" "$unpacked"
+          test -f "$unpacked/usr/share/applications/pomodoro-miku-christmas.desktop"
+          executable="$(find "$unpacked/opt" -type f -name Pomodoro -print -quit)"
+          test -x "$executable"
+          exit_code=0
+          timeout --kill-after=3s 12s xvfb-run -a "$executable" --tray || exit_code=$?
+          if [ "$exit_code" -ne 124 ]; then
+            echo "The packaged app exited early with code $exit_code." >&2
+            exit 1
+          fi
+
+      - name: Upload packages
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: pomodoro-${{ inputs.version }}-${{ matrix.artifact }}
+          path: ${{ matrix.paths }}
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7

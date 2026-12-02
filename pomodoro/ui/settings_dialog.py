@@ -1,6 +1,7 @@
 # Copyright (c) 2026 Artem Vekshin (raskastil)
 # SPDX-License-Identifier: MIT
 
+from PyQt6.QtCore import QPoint, QTimer, Qt
 from PyQt6.QtWidgets import (
     QComboBox,
     QDialog,
@@ -23,9 +24,30 @@ from ..theme import (
 )
 
 
+def settings_position(timer, size, available, gap=12):
+    width, height = size.width(), size.height()
+    left = timer.left() - gap - width
+    right = timer.right() + 1 + gap
+    first_x, last_x = available.left(), available.right() + 1 - width
+    first_y, last_y = available.top(), available.bottom() + 1 - height
+
+    left_space = timer.left() - gap - first_x
+    right_space = available.right() - timer.right() - gap
+    if right_space >= width and right_space >= left_space:
+        x = right
+    elif left_space >= width:
+        x = left
+    else:
+        x = timer.center().x() - (width - 1) // 2
+    y = timer.center().y() - (height - 1) // 2
+    return QPoint(max(first_x, min(last_x, x)), max(first_y, min(last_y, y)))
+
+
 class SettingsDialog(QDialog):
     def __init__(self, parent, preferences):
-        super().__init__(parent)
+        flags = Qt.WindowType.Dialog | Qt.WindowType.WindowStaysOnTopHint
+        super().__init__(parent, flags)
+        self.setWindowModality(Qt.WindowModality.WindowModal)
         self.setObjectName("settingsDialog")
         self.setWindowTitle("Pomodoro Settings")
         self.setMinimumWidth(350)
@@ -73,6 +95,31 @@ class SettingsDialog(QDialog):
         self.theme.currentTextChanged.connect(self.update_theme)
         self.effect.currentTextChanged.connect(self.update_garland_controls)
         self.update_theme(self.theme.currentText())
+
+    def position_next_to_timer(self):
+        timer = self.parentWidget()
+        if timer is None:
+            return
+        self.ensurePolished()
+        self.adjustSize()
+        self.winId()
+        handle = self.windowHandle()
+        if handle is not None:
+            handle.setTransientParent(timer.windowHandle())
+            frame_size = handle.frameGeometry().size()
+            available = timer.screen().availableGeometry()
+            handle.setFramePosition(settings_position(timer.frameGeometry(), frame_size, available))
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        # Some window managers only provide decorations after the native window is shown.
+        QTimer.singleShot(0, self.bring_to_front)
+
+    def bring_to_front(self):
+        if self.isVisible():
+            self.position_next_to_timer()
+            self.raise_()
+            self.activateWindow()
 
     @staticmethod
     def make_combo(options, selected):

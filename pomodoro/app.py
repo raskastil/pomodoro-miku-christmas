@@ -8,7 +8,7 @@ from pathlib import Path
 
 from PyQt6.QtCore import QDir, QLockFile
 from PyQt6.QtNetwork import QLocalServer, QLocalSocket
-from PyQt6.QtWidgets import QApplication, QMessageBox
+from PyQt6.QtWidgets import QApplication, QMessageBox, QSystemTrayIcon
 
 from .ui.icon import timer_icon
 from .ui.tray import PomodoroTray
@@ -38,7 +38,8 @@ def reveal_from_connection(server, window):
 def main():
     app = QApplication(sys.argv)
     app.setApplicationName("Pomodoro Timer")
-    app.setQuitOnLastWindowClosed(False)
+    app.setApplicationDisplayName("Pomodoro Miku Christmas")
+    app.setDesktopFileName("pomodoro-miku-christmas")
     app.setWindowIcon(timer_icon())
     start_in_tray = "--tray" in sys.argv[1:]
     temp = Path(QDir.tempPath())
@@ -53,6 +54,9 @@ def main():
         return 1
 
     window = PomodoroWindow()
+    tray_available = QSystemTrayIcon.isSystemTrayAvailable()
+    app.setQuitOnLastWindowClosed(not tray_available)
+    window.set_tray_available(tray_available)
     window.dock_above_taskbar()
     server = QLocalServer(app)
     server.setSocketOptions(QLocalServer.SocketOption.UserAccessOption)
@@ -60,9 +64,10 @@ def main():
         QMessageBox.warning(None, "Pomodoro", "The timer could not start.")
         return 1
     server.newConnection.connect(lambda: reveal_from_connection(server, window))
-    tray = PomodoroTray(app, window)
-    tray.show()
-    if not start_in_tray:
+    if tray_available:
+        tray = PomodoroTray(app, window)
+        tray.show()
+    if not start_in_tray or not tray_available:
         window.reveal()
     result = app.exec()
     server.close()

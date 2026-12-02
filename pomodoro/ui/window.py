@@ -164,10 +164,11 @@ class PomodoroWindow(QWidget):
     def open_settings(self):
         self.reveal()
         if self.settings_dialog is not None:
-            self.settings_dialog.raise_()
+            self.settings_dialog.bring_to_front()
             return
         dialog = self.settings_dialog = SettingsDialog(self, self.preferences)
         try:
+            dialog.position_next_to_timer()
             if dialog.exec():
                 preferences = dialog.preferences()
                 save_preferences(preferences)
@@ -206,6 +207,14 @@ class PomodoroWindow(QWidget):
         self.show()
         self.raise_()
         self.activateWindow()
+
+    def set_tray_available(self, available):
+        flags = self.windowFlags() & ~Qt.WindowType.WindowType_Mask
+        window_type = Qt.WindowType.Tool if available else Qt.WindowType.Window
+        self.setWindowFlags(flags | window_type)
+        label = "Hide in the system tray" if available else "Close Pomodoro"
+        self.header.close_button.setToolTip(label)
+        self.header.close_button.setAccessibleName(label)
 
     def showEvent(self, event):
         super().showEvent(event)
