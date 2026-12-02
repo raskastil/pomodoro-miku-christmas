@@ -74,7 +74,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             rpm dpkg-dev xvfb xauth libegl1 libgl1 libxkbcommon-x11-0 \
             libxcb-cursor0 libxcb-xinerama0 libxcb-icccm4 libxcb-image0 \
-            libxcb-keysyms1 libxcb-render-util0 libxcb-xkb1
+            libxcb-keysyms1 libxcb-render-util0 libxcb-shape0 libxcb-xkb1
 
       - name: Install Python dependencies
         run: >-
@@ -145,7 +145,7 @@ jobs:
           executable_name="$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$bundle/Contents/Info.plist")"
           export POMODORO_BUNDLE_EXEC="$bundle/Contents/MacOS/$executable_name"
           test -x "$POMODORO_BUNDLE_EXEC"
-          test "$(lipo -archs "$POMODORO_BUNDLE_EXEC")" = "$RELEASE_ARCH"
+          test "$(lipo "$POMODORO_BUNDLE_EXEC" -archs)" = "$RELEASE_ARCH"
           codesign --verify --deep --strict "$bundle"
           python - <<'PY'
           import os
@@ -159,7 +159,7 @@ jobs:
               raise SystemExit(f"The packaged app exited early with code {result.returncode}.")
           PY
 
-      - name: Verify the Linux packages and start the Debian app
+      - name: Verify the Linux packages and start the installed Debian app
         if: runner.os == 'Linux'
         run: |
           deb="dist/pomodoro-miku-christmas_${RELEASE_VERSION}_amd64.deb"
@@ -168,14 +168,17 @@ jobs:
           test "$(rpm -qp --qf '%{ARCH}' "$rpm")" = x86_64
           rpm -qpl "$rpm" > "$RUNNER_TEMP/pomodoro-rpm-manifest.txt"
           grep -q '\.desktop$' "$RUNNER_TEMP/pomodoro-rpm-manifest.txt"
-          unpacked="$(mktemp -d "$RUNNER_TEMP/pomodoro-deb.XXXXXX")"
-          dpkg-deb -x "$deb" "$unpacked"
-          test -f "$unpacked/usr/share/applications/pomodoro-miku-christmas.desktop"
-          executable="$(find "$unpacked/opt" -type f -name Pomodoro -print -quit)"
-          test -x "$executable"
+          sudo apt-get install -y --no-install-recommends "$PWD/$deb"
+          test -f /usr/share/applications/pomodoro-miku-christmas.desktop
+          command -v pomodoro-miku-christmas
           exit_code=0
-          timeout --kill-after=3s 12s xvfb-run -a "$executable" --tray || exit_code=$?
+          QT_DEBUG_PLUGINS=1 timeout --kill-after=3s 12s \
+            xvfb-run -a pomodoro-miku-christmas --tray || exit_code=$?
           if [ "$exit_code" -ne 124 ]; then
+            xcb_plugin="$(dpkg -L pomodoro-miku-christmas | grep -m 1 '/libqxcb\.so$' || true)"
+            if [ -f "$xcb_plugin" ]; then
+              ldd "$xcb_plugin" || true
+            fi
             echo "The packaged app exited early with code $exit_code." >&2
             exit 1
           fi

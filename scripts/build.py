@@ -139,7 +139,7 @@ def package_macos(version, architecture):
     shutil.copyfile(ROOT / "LICENSE", license_path)
     run("codesign", "--force", "--sign", "-", str(bundle))
     run("codesign", "--verify", "--deep", "--strict", str(bundle))
-    run("lipo", "-verify_arch", architecture, str(bundle / "Contents" / "MacOS" / MAC_APP_NAME))
+    run("lipo", str(bundle / "Contents" / "MacOS" / info["CFBundleExecutable"]), "-verify_arch", architecture)
 
     dmg = DIST / f"Pomodoro-{version}-macos-{architecture}.dmg"
     with tempfile.TemporaryDirectory(dir=BUILD) as folder:
