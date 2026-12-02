@@ -1,0 +1,10 @@
+# Copyright (c) 2026 Artem Vekshin (raskastil)
+# SPDX-License-Identifier: MIT
+
+__pycache__/
+*.py[cod]
+.venv/
+.idea/
+build/
+dist/
+*.spec

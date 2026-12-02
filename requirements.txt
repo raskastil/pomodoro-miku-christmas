@@ -1,0 +1,4 @@
+# Copyright (c) 2026 Artem Vekshin (raskastil)
+# SPDX-License-Identifier: MIT
+
+PyQt6==6.12.1
